@@ -3218,7 +3218,6 @@ func (r *Runtime) GetAllServers() ([]map[string]interface{}, error) {
 			// Check if server has valid OAuth token in storage
 			// IMPORTANT: This runs for ALL servers with a URL, including autodiscovery servers
 			// PersistentTokenStore uses serverKey (name + URL hash), not just server name
-			// We need to generate the same key format: "servername_hash16"
 			if shouldProbeStoredOAuthRow(url, r.storageManager != nil, tokenInPlay, callTimeOAuthRequired) {
 				r.logger.Debug("Checking OAuth token in storage",
 					zap.String("server", serverStatus.Name),
@@ -3227,11 +3226,7 @@ func (r *Runtime) GetAllServers() ([]map[string]interface{}, error) {
 					zap.String("url", oauth.AuditRedaction.URLValue(url)),
 					zap.Bool("has_explicit_oauth_config", serverStatus.Config.OAuth != nil))
 
-				// Generate server key matching PersistentTokenStore format
-				combined := fmt.Sprintf("%s|%s", serverStatus.Name, url)
-				hash := sha256.Sum256([]byte(combined))
-				hashStr := hex.EncodeToString(hash[:])
-				serverKey := fmt.Sprintf("%s_%s", serverStatus.Name, hashStr[:16])
+				serverKey := r.storedOAuthTokenKey(serverStatus.Name, url)
 
 				r.logger.Debug("Generated OAuth token lookup key",
 					zap.String("server", serverStatus.Name),
@@ -4074,6 +4069,19 @@ func (r *Runtime) StoredOAuthTokenInPlay(name string, cfg *config.ServerConfig) 
 		return true
 	}
 	return r.serverConnectedWithOAuth(name)
+}
+
+// storedOAuthTokenKey is the oauth_tokens bucket key of the named server. The
+// token is stored under the resolved URL, not the configured one (#2445).
+func (r *Runtime) storedOAuthTokenKey(name, configuredURL string) string {
+	if r.upstreamManager != nil {
+		if client, ok := r.upstreamManager.GetClient(name); ok && client != nil {
+			if key := client.OAuthServerKey(); key != "" {
+				return key
+			}
+		}
+	}
+	return oauth.GenerateServerKey(name, configuredURL)
 }
 
 // HealthRefreshState returns the RefreshManager state to feed into the health

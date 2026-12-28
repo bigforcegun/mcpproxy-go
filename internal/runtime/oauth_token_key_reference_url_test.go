@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/smart-mcp-proxy/mcpproxy-go/internal/config"
+	"github.com/smart-mcp-proxy/mcpproxy-go/internal/contracts"
+	"github.com/smart-mcp-proxy/mcpproxy-go/internal/health"
 	"github.com/smart-mcp-proxy/mcpproxy-go/internal/oauth"
 )
 
@@ -52,4 +54,32 @@ func TestRefreshOAuthToken_FindsTheStoredTokenOfAURLWithAReference(t *testing.T)
 	err := rt.upstreamManager.RefreshOAuthToken("refresh-ref")
 	require.Error(t, err, "the server is not connected, so the refresh itself cannot succeed")
 	assert.NotContains(t, err.Error(), "does not use OAuth")
+}
+
+// Issue #2445: the server list looked the token up under the configured URL,
+// so a signed-in, connected server was reported as "Authentication required".
+func TestGetAllServers_FindsTheStoredTokenOfAURLWithAReference(t *testing.T) {
+	for name, oauthBlock := range map[string]*config.OAuthConfig{
+		"static oauth block": {ClientID: "static-client"},
+		"autodiscovery":      nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := newStaleTokenRuntime(t)
+			referenceURLServer(t, rt, "status-ref")
+			client, ok := rt.upstreamManager.GetClient("status-ref")
+			require.True(t, ok)
+			sc := *client.GetConfig()
+			sc.OAuth = oauthBlock
+			markConnected(t, rt, &sc, 3)
+
+			server := findServer(t, rt, "status-ref")
+			assert.Equal(t, true, server["authenticated"])
+			assert.Equal(t, string(oauth.OAuthStatusAuthenticated), server["oauth_status"])
+			hs, ok := server["health"].(*contracts.HealthStatus)
+			require.True(t, ok, "health is %T", server["health"])
+			assert.Equal(t, health.LevelHealthy, hs.Level, hs.Summary)
+			assert.Equal(t, health.ActionNone, hs.Action)
+			assert.Equal(t, sc.URL, server["url"], "the resolved URL is not shown")
+		})
+	}
 }
